@@ -23,7 +23,7 @@ from iac_lib.llm import LLMClient, load_key
 from iac_lib.prompts import SYSTEM, build_prompt
 from iac_lib.rag import CardRetriever
 from iac_lib.sast import scan_batch, summarize_code
-from iac_lib.validate import has_suppression
+from iac_lib.validate import REJECTION_REASONS, static_rejection
 
 ASSETS = os.path.join(HERE, "assets")
 CACHE = os.path.join(HERE, "cache")
@@ -65,6 +65,18 @@ def extract_json(content):
                 except Exception:
                     return None
     return None
+
+
+def persisted_targets(targets, patch, scanned_failed):
+    """Findings still failing after validation.
+
+    A patch that was rejected (suppression / parse / preservation) or is
+    absent is credited with nothing: every candidate finding persists,
+    because the re-scan of a rejected patch never runs.
+    """
+    if not patch:
+        return set(targets)
+    return set(targets) & set(scanned_failed)
 
 
 def main():
@@ -147,17 +159,18 @@ def main():
         patch = (obj or {}).get("patched_code") or ""
         cost = (rec.get("usage") or {}).get("cost", 0.0)
 
-        if patch and has_suppression(patch):
-            # a patch that mutes the scanner instead of fixing the code is not a fix
-            md.append(f"- ❗ patch rejected: contains a scanner suppression comment "
-                      f"(checkov:skip / trivy:ignore)")
-            patch = ""
+        if patch:
+            reject = static_rejection(code, patch)
+            if reject:
+                # a patch that mutes the scanner, does not parse, or drops
+                # resources is not a fix; the re-scan never runs on it
+                md.append(f"- ❗ patch rejected ({reject}): {REJECTION_REASONS[reject]}")
+                patch = ""
         if patch:
             patch_scan = scan_batch({path + ".patched": patch}, workers=1)[path + ".patched"]
-            patch_failed = set(patch_scan["findings"])
+            patch_failed = persisted_targets(targets, patch, patch_scan["findings"])
         else:
-            patch_failed = targets  # no patch = everything persists
-
+            patch_failed = persisted_targets(targets, patch, None)
         eliminated = targets - patch_failed
         new_issues = patch_failed - targets
         fix_rate = len(eliminated) / len(targets)

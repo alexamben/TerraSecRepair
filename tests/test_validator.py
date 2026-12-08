@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """Regression tests for the patch validator's suppression guard and
-parse-based resource preservation (review 2, comment 1).
+parse-based resource preservation (review 2, comment 1), and for the
+static gate + CLI/gate verdicts shared by every entry point (review 3:
+the same four validation tests must hold in the playground, the CLI
+auditor and the CI merge gate).
 
 Run: python -m unittest tests.test_validator -v
 """
@@ -11,7 +14,8 @@ import unittest
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 
-from iac_lib.validate import has_suppression, resource_addresses, resources_preserved
+from iac_lib.validate import (has_suppression, resource_addresses,
+                              resources_preserved, static_rejection)
 
 ORIGINAL = '''
 resource "aws_s3_bucket" "data" {
@@ -81,6 +85,101 @@ class TestParseBasedPreservation(unittest.TestCase):
 
     def test_unparseable_patch_yields_no_addresses(self):
         self.assertEqual(resource_addresses("this is not hcl {{{"), set())
+
+
+DELETING_PATCH = '''
+resource "aws_s3_bucket" "data" {
+  bucket = "docs"
+}
+'''
+
+UNPARSEABLE_PATCH = '''
+resource "aws_s3_bucket" "data" {
+  bucket = "docs"
+resource "aws_s3_bucket_public_access_block" "data" {
+'''
+
+GOOD_ORIGINAL_FAILING = {("aws_s3_bucket", "data"),
+                         ("aws_s3_bucket_public_access_block", "data")}
+
+
+class TestStaticGate(unittest.TestCase):
+    """The pre-scan gate every entry point applies before the re-scan."""
+
+    def test_valid_patch_passes(self):
+        self.assertIsNone(static_rejection(ORIGINAL, VALID_PATCH))
+
+    def test_deleting_patch_rejected(self):
+        # the gate verdict the reviewer demonstrated: a patch that removes
+        # the finding by deleting the resource must be rejected, because
+        # the bare re-scan would otherwise clear it
+        self.assertEqual(static_rejection(ORIGINAL, DELETING_PATCH), "preserve")
+
+    def test_unparseable_patch_rejected(self):
+        self.assertEqual(static_rejection(ORIGINAL, UNPARSEABLE_PATCH), "parse")
+
+    def test_suppressing_patch_rejected(self):
+        self.assertEqual(static_rejection(ORIGINAL, SKIP_PATCH), "suppression")
+
+    def test_empty_patch_rejected(self):
+        self.assertEqual(static_rejection(ORIGINAL, "   "), "empty")
+
+
+class TestCliVerdict(unittest.TestCase):
+    """demo_audit.validation_verdict: the four tests over scan outcomes."""
+
+    def setUp(self):
+        import demo_audit
+        self.verdict = demo_audit.validation_verdict
+
+    def test_good_patch_is_valid(self):
+        elim, new, rate, valid = self.verdict(
+            {"CKV_AWS_19"}, set(), True, True, False)
+        self.assertTrue(valid)
+        self.assertEqual(rate, 1.0)
+
+    def test_deleting_patch_is_not_valid(self):
+        # deleting the resource "clears" the scan but fails preservation
+        elim, new, rate, valid = self.verdict(
+            {"CKV_AWS_19"}, set(), True, False, False)
+        self.assertFalse(valid)
+
+    def test_unparseable_patch_is_not_valid(self):
+        elim, new, rate, valid = self.verdict(
+            {"CKV_AWS_19"}, set(), False, True, False)
+        self.assertFalse(valid)
+
+    def test_suppressing_patch_is_not_valid(self):
+        elim, new, rate, valid = self.verdict(
+            {"CKV_AWS_19"}, set(), True, True, True)
+        self.assertFalse(valid)
+
+    def test_partial_fix_is_not_valid(self):
+        elim, new, rate, valid = self.verdict(
+            {"CKV_AWS_19", "CKV_AWS_20"}, {"CKV_AWS_20"}, True, True, False)
+        self.assertFalse(valid)
+        self.assertEqual(rate, 0.5)
+
+
+class TestGateVerdict(unittest.TestCase):
+    """ci_audit: a rejected patch cannot clear the merge gate."""
+
+    def setUp(self):
+        import ci_audit
+        self.persisted = ci_audit.persisted_targets
+
+    def test_rejected_patch_persists_everything(self):
+        # suppression / parse / preservation rejection => no re-scan runs,
+        # so every candidate finding must count as persisting
+        self.assertEqual(
+            self.persisted(GOOD_ORIGINAL_FAILING, "", None),
+            GOOD_ORIGINAL_FAILING)
+
+    def test_scanned_patch_persists_intersection(self):
+        self.assertEqual(
+            self.persisted({"CKV_AWS_19", "CKV_AWS_20"}, VALID_PATCH,
+                           {"CKV_AWS_19"}),
+            {"CKV_AWS_19"})
 
 
 if __name__ == "__main__":

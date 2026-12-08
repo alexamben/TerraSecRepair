@@ -30,11 +30,17 @@ the model instead:
    model must verify or refute each one and may add findings the scanner missed.
 2. **RAG grounding** — BM25 retrieval over 595 scanner check cards; the model
    names the right rule and follows its documented remediation.
-3. **Deterministic validation** — every patch is re-parsed, checked for resource
-   preservation, and **re-scanned with the same pinned scanner**. A fix only
-   counts when the target checks disappear and nothing new appears.
+3. **Deterministic validation** — every patch must pass the same gate in all
+   three entry points (CLI auditor, CI merge gate, playground): no scanner
+   suppression comment (`checkov:skip` / `trivy:ignore`), valid HCL parse,
+   every original resource preserved, and then a **re-scan with the same
+   pinned scanner**. A fix only counts when the target checks disappear and
+   nothing new appears. A patch that mutes the scanner, does not parse, or
+   deletes a resource is rejected outright and every candidate finding counts
+   as persisting.
 
-> The green/red verdict is decided by the re-scan, not by the model.
+> The green/red verdict is decided by the deterministic gate and the re-scan,
+> not by the model.
 
 
 ## Quick start
@@ -109,7 +115,7 @@ this version.
 
 | Metric | LLM only | Full hybrid |
 |---|---|---|
-| Finding-level F1 (best model) | 0.38 | **0.85** |
+| Finding-level F1 (best model) | 0.37 | **0.80** |
 | Valid-fix rate over all 70 vulnerable files (best model) | 34% | **53%** |
 | False alarms on clean files | 30.6–61.1% | **5.6–38.9%** |
 | Full 4×4×106 study cost (billed once per distinct prompt) | — | **$7.07** |
@@ -137,7 +143,10 @@ The repo ships with a workflow (`.github/workflows/terrasecrepair-audit.yml`)
 that runs the full hybrid pipeline on **every Terraform file changed in a pull
 request**, posts the audit report as a PR comment and job summary, and **blocks
 the merge while unvalidated `HIGH`+ findings remain** (configurable via
-`--fail-on`).
+`--fail-on`). The gate applies the same patch validation as the CLI auditor
+and the playground — a patch that contains a suppression comment, does not
+parse, or deletes an existing resource is rejected, and its findings count as
+persisting.
 
 One-time setup: add a repository secret `OPENROUTER_API_KEY` with your OpenRouter
 key (Settings -> Secrets and variables -> Actions). Then open a PR touching any

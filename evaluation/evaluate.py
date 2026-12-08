@@ -142,8 +142,12 @@ def main():
                     "unmatched_gt": [], "tp": 0, "fp": 0, "fn": 0,
                     "patched_code": None, "patch_changed": None,
                 }
-                gt = t["findings"]
+                # Detection is scored against the reproduced findings only
+                # (281 of the 286 labels); a label the scanner could not
+                # reproduce at study time is not a countable miss.
+                gt = [g for g in t["findings"] if g.get("reproduced")]
                 gt_by_id = {g["check_id"]: g for g in gt}
+                finds = []
                 if obj is not None:
                     finds = obj.get("findings") or []
                     if isinstance(finds, dict):
@@ -154,30 +158,34 @@ def main():
                         {k: f.get(k) for k in ("check_id", "title", "resource", "severity", "explanation")}
                         for f in finds
                     ]
-                    # one-to-one greedy matching
-                    unmatched = set(gt_by_id)
-                    for f in finds:
-                        cid = (f.get("check_id") or "").strip()
-                        title = f.get("title") or ""
-                        match = None
-                        if cid in gt_by_id and cid in unmatched:
-                            match = cid
-                        else:
-                            best, best_s = None, 0.0
-                            for gid in unmatched:
-                                sim = title_sim(title, gt_by_id[gid]["finding_label"])
-                                if sim > best_s:
-                                    best, best_s = gid, sim
-                            if best_s >= 0.5:
-                                match = best
-                        if match:
-                            unmatched.discard(match)
-                            run["tp"] += 1
-                            run["matched_gt"].append({"pred": cid, "gt": match, "title": title})
-                        else:
-                            run["fp"] += 1
-                    run["unmatched_gt"] = sorted(unmatched)
-                    run["fn"] = len(unmatched)
+                # One-to-one greedy matching; it runs even when the response
+                # did not parse, so an unparseable response is scored as all
+                # ground-truth labels missed instead of being dropped from
+                # the recall denominator.
+                unmatched = set(gt_by_id)
+                for f in finds:
+                    cid = (f.get("check_id") or "").strip()
+                    title = f.get("title") or ""
+                    match = None
+                    if cid in gt_by_id and cid in unmatched:
+                        match = cid
+                    else:
+                        best, best_s = None, 0.0
+                        for gid in unmatched:
+                            sim = title_sim(title, gt_by_id[gid]["finding_label"])
+                            if sim > best_s:
+                                best, best_s = gid, sim
+                        if best_s >= 0.5:
+                            match = best
+                    if match:
+                        unmatched.discard(match)
+                        run["tp"] += 1
+                        run["matched_gt"].append({"pred": cid, "gt": match, "title": title})
+                    else:
+                        run["fp"] += 1
+                run["unmatched_gt"] = sorted(unmatched)
+                run["fn"] = len(unmatched)
+                if obj is not None:
                     # patched code
                     pc = obj.get("patched_code")
                     if isinstance(pc, str) and pc.strip():

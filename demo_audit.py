@@ -30,6 +30,8 @@ from iac_lib.llm import LLMClient
 from iac_lib.prompts import SYSTEM, build_prompt
 from iac_lib.rag import CardRetriever
 from iac_lib.sast import scan_batch, summarize_code
+from iac_lib.validate import (REJECTION_REASONS, has_suppression,
+                              resources_preserved, static_rejection)
 
 MODELS = {
     "gpt-5.6-sol": ("openai/gpt-5.6-sol", False),
@@ -70,6 +72,22 @@ def extract_json(content):
                 except Exception:
                     return None
     return None
+
+
+def validation_verdict(original_failed, patch_failed, parse_ok, preserved,
+                       suppressed):
+    """Deterministic verdict over the four validation tests.
+
+    A fix is valid when it passes the static gate (no suppression comment,
+    parses, keeps every original resource) and the pinned re-scan shows
+    every target check eliminated with no new issue.
+    """
+    eliminated = original_failed - patch_failed
+    new_issues = patch_failed - original_failed
+    fix_rate = len(eliminated) / len(original_failed) if original_failed else 1.0
+    valid = (not suppressed and parse_ok and preserved
+             and not new_issues and fix_rate == 1.0)
+    return eliminated, new_issues, fix_rate, valid
 
 
 def audit_one(code, fid, patch_out, model_key, mode, max_tokens):
@@ -121,25 +139,25 @@ def audit_one(code, fid, patch_out, model_key, mode, max_tokens):
         f.write(patch)
     print("      wrote", patch_out)
 
-    print("[5/5] Validation: pinned re-scan of the patch ...")
-    pat = re.compile(r'resource\s+"([^"]+)"\s+"([^"]+)"')
-    preserved = {(m[0], m[1]) for m in pat.findall(code)}.issubset(
-        {(m[0], m[1]) for m in pat.findall(patch)})
-    patch_scan = scan_batch({fid: patch}, workers=1)[fid]
-    patch_failed = set(patch_scan["findings"])
-    eliminated = original_failed - patch_failed
-    new_issues = patch_failed - original_failed
-    fix_rate = len(eliminated) / len(original_failed) if original_failed else 1.0
-
+    print("[5/5] Validation: suppression / parse / preservation + pinned re-scan ...")
+    suppressed = has_suppression(patch)
+    reject = static_rejection(code, patch)
     try:
         import hcl2
         hcl2.loads(patch)
         parse_ok = True
     except Exception:
         parse_ok = False
+    preserved = resources_preserved(code, patch)
+    patch_scan = scan_batch({fid: patch}, workers=1)[fid]
+    patch_failed = set(patch_scan["findings"])
+    eliminated, new_issues, fix_rate, valid = validation_verdict(
+        original_failed, patch_failed, parse_ok, preserved, suppressed)
 
     print()
     print("=== VALIDATION REPORT ===")
+    if reject:
+        print(f"patch rejected       : {reject} ({REJECTION_REASONS[reject]})")
     print(f"target checks        : {len(original_failed)}")
     print(f"eliminated           : {len(eliminated)}  (fix rate {fix_rate:.0%})")
     print(f"persisting           : {sorted(original_failed & patch_failed) or 'none'}")
