@@ -90,6 +90,41 @@ def validation_verdict(original_failed, patch_failed, parse_ok, preserved,
     return eliminated, new_issues, fix_rate, valid
 
 
+def validation_report(code, patch, original_failed, fid):
+    """Static gate + pinned re-scan for the CLI audit; returns (lines, valid).
+
+    Separated from audit_one so tests can exercise the exact verdict the
+    CLI prints, including the suppression path, without an LLM call. The
+    verdict comes from validation_verdict() alone and is never recomputed.
+    """
+    lines = []
+    suppressed = has_suppression(patch)
+    reject = static_rejection(code, patch)
+    try:
+        import hcl2
+        hcl2.loads(patch)
+        parse_ok = True
+    except Exception:
+        parse_ok = False
+    preserved = resources_preserved(code, patch)
+    patch_scan = scan_batch({fid: patch}, workers=1)[fid]
+    patch_failed = set(patch_scan["findings"])
+    eliminated, new_issues, fix_rate, valid = validation_verdict(
+        original_failed, patch_failed, parse_ok, preserved, suppressed)
+    lines.append("")
+    lines.append("=== VALIDATION REPORT ===")
+    if reject:
+        lines.append(f"patch rejected       : {reject} ({REJECTION_REASONS[reject]})")
+    lines.append(f"target checks        : {len(original_failed)}")
+    lines.append(f"eliminated           : {len(eliminated)}  (fix rate {fix_rate:.0%})")
+    lines.append(f"persisting           : {sorted(original_failed & patch_failed) or 'none'}")
+    lines.append(f"new issues (regress.): {sorted(new_issues) or 'none'}")
+    lines.append(f"patch parses         : {parse_ok}")
+    lines.append(f"resources preserved  : {preserved}")
+    lines.append(f"VERDICT              : {'✓ VALID FIX' if valid else '✗ NOT A VALID FIX'}")
+    return lines, valid
+
+
 def audit_one(code, fid, patch_out, model_key, mode, max_tokens):
     slug, no_reason = MODELS[model_key]
 
@@ -140,32 +175,9 @@ def audit_one(code, fid, patch_out, model_key, mode, max_tokens):
     print("      wrote", patch_out)
 
     print("[5/5] Validation: suppression / parse / preservation + pinned re-scan ...")
-    suppressed = has_suppression(patch)
-    reject = static_rejection(code, patch)
-    try:
-        import hcl2
-        hcl2.loads(patch)
-        parse_ok = True
-    except Exception:
-        parse_ok = False
-    preserved = resources_preserved(code, patch)
-    patch_scan = scan_batch({fid: patch}, workers=1)[fid]
-    patch_failed = set(patch_scan["findings"])
-    eliminated, new_issues, fix_rate, valid = validation_verdict(
-        original_failed, patch_failed, parse_ok, preserved, suppressed)
-
-    print()
-    print("=== VALIDATION REPORT ===")
-    if reject:
-        print(f"patch rejected       : {reject} ({REJECTION_REASONS[reject]})")
-    print(f"target checks        : {len(original_failed)}")
-    print(f"eliminated           : {len(eliminated)}  (fix rate {fix_rate:.0%})")
-    print(f"persisting           : {sorted(original_failed & patch_failed) or 'none'}")
-    print(f"new issues (regress.): {sorted(new_issues) or 'none'}")
-    print(f"patch parses         : {parse_ok}")
-    print(f"resources preserved  : {preserved}")
-    valid = parse_ok and preserved and not new_issues and fix_rate == 1.0
-    print(f"VERDICT              : {'✓ VALID FIX' if valid else '✗ NOT A VALID FIX'}")
+    lines, _ = validation_report(code, patch, original_failed, fid)
+    for line in lines:
+        print(line)
 
 
 def main():

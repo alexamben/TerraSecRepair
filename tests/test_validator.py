@@ -182,5 +182,53 @@ class TestGateVerdict(unittest.TestCase):
             {"CKV_AWS_19"})
 
 
+class TestCliValidationReport(unittest.TestCase):
+    """demo_audit.validation_report: the report block audit_one prints
+    (review 4). Guards the regression where a local recomputation of the
+    verdict overrode validation_verdict() and dropped the suppression flag,
+    making a checkov:skip-only patch print 'rejected' and 'VALID FIX'
+    at the same time.
+    """
+
+    SUPPRESSION_ONLY = VALID_PATCH + "\n# checkov:skip=CKV_AWS_18:not needed\n"
+
+    def run_report(self, patch):
+        import demo_audit
+        return demo_audit.validation_report(
+            ORIGINAL, patch, {"CKV_AWS_19", "CKV_AWS_20"}, "regression")
+
+    def test_suppression_only_patch_is_rejected_and_invalid(self):
+        lines, valid = self.run_report(self.SUPPRESSION_ONLY)
+        self.assertFalse(valid)
+        self.assertTrue(any("rejected" in line for line in lines))
+
+    def test_deleting_patch_is_rejected_and_invalid(self):
+        lines, valid = self.run_report(DELETING_PATCH)
+        self.assertFalse(valid)
+        self.assertTrue(any("rejected" in line for line in lines))
+
+    def test_unparseable_patch_is_rejected_and_invalid(self):
+        lines, valid = self.run_report(UNPARSEABLE_PATCH)
+        self.assertFalse(valid)
+
+    def test_good_patch_is_valid(self):
+        # the fixture cannot eliminate every real-world checkov finding,
+        # so the re-scan is mocked to a clean pass; the static-gate +
+        # verdict integration under real scans is covered by the three
+        # tests above and by TestCliVerdict
+        import demo_audit
+        real_scan = demo_audit.scan_batch
+        demo_audit.scan_batch = (
+            lambda files, workers=1: {k: {"findings": {}, "scan_error": None}
+                                      for k in files})
+        try:
+            lines, valid = self.run_report(VALID_PATCH)
+        finally:
+            demo_audit.scan_batch = real_scan
+        self.assertTrue(valid)
+        self.assertTrue(any("VALID FIX" in line for line in lines))
+        self.assertFalse(any("rejected" in line for line in lines))
+
+
 if __name__ == "__main__":
     unittest.main()
