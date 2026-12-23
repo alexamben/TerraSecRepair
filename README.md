@@ -129,11 +129,11 @@ If you use TerraSecRepair in your research, please cite the accompanying paper
 
 ```bibtex
 @article{terrasecrepair,
-  title  = {TerraSecRepair: A Hybrid SAST and RAG Framework for Automated Infrastructure as
-            Code Security Analysis and Remediation},
-  author = {},
-  year   = {},
-  note   = {Forthcoming}
+  author  = {Chanaa, Mehdi and Khiri, Soufiane and Achbarou, Omar and Lachgar, Mohamed and Atlas, Abdelghafour},
+  title   = {{TerraSecRepair}: A Hybrid {SAST} and {RAG} Framework for Automated Infrastructure as Code Security Analysis and Remediation},
+  journal = {SoftwareX},
+  year    = {2026},
+  doi     = {10.1016/j.softx.2026.103367}
 }
 ```
 
